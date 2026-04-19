@@ -113,6 +113,8 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
   }, [userSettings]);
 
   // Key used for caching table data
+  // tableKey format: {tableNameWithoutDashes}-{randomId} (e.g., 'partlist-abc123')
+  // We need to remove the random ID suffix to get a stable cache key
   const cacheKey = useMemo(() => {
     const key: string = `tbl-${tableState.tableKey}`;
 
@@ -120,9 +122,17 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
     const mantineIndex = key.indexOf('-mantine');
     if (mantineIndex >= 0) {
       return key.substring(0, mantineIndex);
-    } else {
-      return key;
     }
+
+    // Remove random ID suffix (last '-' and everything after)
+    // Format: tbl-{tableNameWithoutDashes}-{randomId}
+    // tableNameWithoutDashes doesn't contain '-', so the last '-' separates it from randomId
+    const lastDashIndex = key.lastIndexOf('-');
+    if (lastDashIndex > 4) {
+      return key.substring(0, lastDashIndex);
+    }
+
+    return key;
   }, [tableState.tableKey]);
 
   // Construct table filters - note that we can introspect filter labels from column names
@@ -547,6 +557,24 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
     [dataColumns]
   );
 
+  const areFiltersEqual = useCallback(
+    (filters1: TableFilter[], filters2: TableFilter[]): boolean => {
+      if (filters1.length !== filters2.length) {
+        return false;
+      }
+
+      const filters2Map = new Map(
+        filters2.map((f) => [f.name, f.value])
+      );
+
+      return filters1.every((f1) => {
+        const f2Value = filters2Map.get(f1.name);
+        return f2Value !== undefined && String(f1.value) === String(f2Value);
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     if (!searchParams || !setSearchParams || isSyncingToUrl.current) {
       return;
@@ -571,6 +599,15 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
         setSortStatus({ columnAccessor: accessor, direction });
         setTableSorting(cacheKey)({ columnAccessor: accessor, direction });
       }
+    } else if (sortStatus.columnAccessor !== tableProps.defaultSortColumn) {
+      setSortStatus({
+        columnAccessor: tableProps.defaultSortColumn ?? '',
+        direction: 'asc'
+      });
+      setTableSorting(cacheKey)({
+        columnAccessor: tableProps.defaultSortColumn ?? '',
+        direction: 'asc'
+      });
     }
 
     if (params.has('page')) {
@@ -606,15 +643,8 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
       }
     });
 
-    const currentFilterNames = new Set(
-      tableState.filterSet.activeFilters?.map((f) => f.name) || []
-    );
-    const newFilterNames = new Set(activeFilters.map((f) => f.name));
-
-    if (
-      activeFilters.length !== tableState.filterSet.activeFilters?.length ||
-      [...currentFilterNames].some((name) => !newFilterNames.has(name))
-    ) {
+    const currentFilters = tableState.filterSet.activeFilters ?? [];
+    if (!areFiltersEqual(currentFilters, activeFilters)) {
       tableState.filterSet.setActiveFilters(activeFilters);
     }
 
@@ -625,9 +655,12 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
     filters,
     cacheKey,
     tableState,
+    tableProps.defaultSortColumn,
+    sortStatus.columnAccessor,
     getColumnAccessorFromOrdering,
     setSortStatus,
-    setTableSorting
+    setTableSorting,
+    areFiltersEqual
   ]);
 
   useEffect(() => {
