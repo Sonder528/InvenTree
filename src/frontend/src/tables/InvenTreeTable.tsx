@@ -32,7 +32,7 @@ import {
   useDataTableColumns
 } from 'mantine-datatable';
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApi } from '../contexts/ApiContext';
 import { extractAvailableFields } from '../functions/forms';
@@ -89,6 +89,9 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
   setSearchParams
 }: Readonly<InvenTreeTableRenderProps<T>>) {
   const { userTheme } = useLocalState();
+
+  const isSyncingToUrl = useRef<boolean>(false);
+  const isSyncingFromUrl = useRef<boolean>(false);
 
   const {
     pageSize,
@@ -421,6 +424,21 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
     direction: 'asc'
   });
 
+  // Return the ordering parameter
+  const getOrderingTerm = useCallback(() => {
+    const key = sortStatus.columnAccessor;
+
+    // Sorting column not specified
+    if (key == '') {
+      return '';
+    }
+
+    // Find matching column:
+    // If column provides custom ordering term, use that
+    const column = dataColumns.find((col: any) => col.accessor == key);
+    return column?.ordering || key;
+  }, [sortStatus.columnAccessor, dataColumns]);
+
   /*
    * Construct query filters for the current table
    */
@@ -506,20 +524,167 @@ export function InvenTreeTableInternal<T extends Record<string, any>>({
     setCacheLoaded(true);
   }, [cacheKey]);
 
-  // Return the ordering parameter
-  function getOrderingTerm() {
-    const key = sortStatus.columnAccessor;
+  const getColumnAccessorFromOrdering = useCallback(
+    (orderingParam: string): { accessor: string; direction: 'asc' | 'desc' } => {
+      let accessor = orderingParam;
+      let direction: 'asc' | 'desc' = 'asc';
 
-    // Sorting column not specified
-    if (key == '') {
-      return '';
+      if (orderingParam.startsWith('-')) {
+        accessor = orderingParam.substring(1);
+        direction = 'desc';
+      }
+
+      const column = dataColumns.find(
+        (col: any) => col.ordering === accessor || col.accessor === accessor
+      );
+
+      if (column?.ordering) {
+        accessor = column.accessor;
+      }
+
+      return { accessor, direction };
+    },
+    [dataColumns]
+  );
+
+  useEffect(() => {
+    if (!searchParams || !setSearchParams || isSyncingToUrl.current) {
+      return;
     }
 
-    // Find matching column:
-    // If column provides custom ordering term, use that
-    const column = dataColumns.find((col: any) => col.accessor == key);
-    return column?.ordering || key;
-  }
+    isSyncingFromUrl.current = true;
+
+    const params = new URLSearchParams(searchParams);
+
+    if (params.has('search')) {
+      const searchValue = params.get('search') || '';
+      tableState.setSearchTerm(searchValue);
+    } else if (tableState.searchTerm) {
+      tableState.setSearchTerm('');
+    }
+
+    if (params.has('ordering')) {
+      const orderingValue = params.get('ordering') || '';
+      const { accessor, direction } =
+        getColumnAccessorFromOrdering(orderingValue);
+      if (accessor) {
+        setSortStatus({ columnAccessor: accessor, direction });
+        setTableSorting(cacheKey)({ columnAccessor: accessor, direction });
+      }
+    }
+
+    if (params.has('page')) {
+      const pageValue = parseInt(params.get('page') || '1', 10);
+      if (pageValue >= 1) {
+        tableState.setPage(pageValue);
+      }
+    } else if (tableState.page !== 1) {
+      tableState.setPage(1);
+    }
+
+    const activeFilters: TableFilter[] = [];
+    const filterNames = new Set(
+      filters.map((f: TableFilter) => f.name)
+    );
+
+    params.forEach((value, key) => {
+      if (
+        key !== 'search' &&
+        key !== 'ordering' &&
+        key !== 'page' &&
+        key !== 'limit' &&
+        key !== 'offset' &&
+        filterNames.has(key)
+      ) {
+        const filterDef = filters.find((f: TableFilter) => f.name === key);
+        if (filterDef) {
+          activeFilters.push({
+            ...filterDef,
+            value: value
+          });
+        }
+      }
+    });
+
+    const currentFilterNames = new Set(
+      tableState.filterSet.activeFilters?.map((f) => f.name) || []
+    );
+    const newFilterNames = new Set(activeFilters.map((f) => f.name));
+
+    if (
+      activeFilters.length !== tableState.filterSet.activeFilters?.length ||
+      [...currentFilterNames].some((name) => !newFilterNames.has(name))
+    ) {
+      tableState.filterSet.setActiveFilters(activeFilters);
+    }
+
+    isSyncingFromUrl.current = false;
+  }, [
+    searchParams,
+    setSearchParams,
+    filters,
+    cacheKey,
+    tableState,
+    getColumnAccessorFromOrdering,
+    setSortStatus,
+    setTableSorting
+  ]);
+
+  useEffect(() => {
+    if (!setSearchParams || isSyncingFromUrl.current) {
+      return;
+    }
+
+    isSyncingToUrl.current = true;
+
+    const params = new URLSearchParams();
+
+    if (tableState.searchTerm) {
+      params.set('search', tableState.searchTerm);
+    }
+
+    if (tableState.filterSet.activeFilters?.length > 0) {
+      tableState.filterSet.activeFilters.forEach((filter: TableFilter) => {
+        if (filter.value != null && filter.value !== '') {
+          params.set(filter.name, String(filter.value));
+        }
+      });
+    }
+
+    const ordering = getOrderingTerm();
+    if (ordering && sortStatus.columnAccessor) {
+      if (sortStatus.direction === 'desc') {
+        params.set('ordering', `-${ordering}`);
+      } else {
+        params.set('ordering', ordering);
+      }
+    }
+
+    if (tableState.page > 1) {
+      params.set('page', String(tableState.page));
+    }
+
+    const currentParamsStr = searchParams?.toString() || '';
+    const newParamsStr = params.toString();
+
+    if (currentParamsStr !== newParamsStr) {
+      if (params.size === 0) {
+        setSearchParams(new URLSearchParams(), { replace: true });
+      } else {
+        setSearchParams(params, { replace: true });
+      }
+    }
+
+    isSyncingToUrl.current = false;
+  }, [
+    setSearchParams,
+    searchParams,
+    tableState.searchTerm,
+    tableState.filterSet.activeFilters,
+    tableState.page,
+    sortStatus,
+    getOrderingTerm
+  ]);
 
   // Missing records text (based on server response)
   const [missingRecordsText, setMissingRecordsText] = useState<string>(
